@@ -7,9 +7,43 @@ const animations = new Map<Element, ObservedAnimation>();
 let observer: IntersectionObserver | null = null;
 let reducedMotion: MediaQueryList | null = null;
 
+function isWindowActive() {
+  return (
+    document.visibilityState === "visible" &&
+    (typeof document.hasFocus !== "function" || document.hasFocus())
+  );
+}
+
+function syncWindowInactiveAttribute() {
+  if (typeof document === "undefined") return;
+  if (isWindowActive()) {
+    delete document.documentElement.dataset.windowInactive;
+  } else {
+    document.documentElement.dataset.windowInactive = "true";
+  }
+}
+
+export function trackWindowActivity() {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return () => {};
+  }
+  const update = () => {
+    syncWindowInactiveAttribute();
+    updateAnimations();
+  };
+  update();
+  window.addEventListener("focus", update);
+  window.addEventListener("blur", update);
+  document.addEventListener("visibilitychange", update);
+  return () => {
+    window.removeEventListener("focus", update);
+    window.removeEventListener("blur", update);
+    document.removeEventListener("visibilitychange", update);
+  };
+}
+
 function updateAnimation(animation: ObservedAnimation) {
-  const running =
-    animation.intersecting && document.visibilityState === "visible" && !reducedMotion?.matches;
+  const running = animation.intersecting && isWindowActive() && !reducedMotion?.matches;
   animation.element.style.setProperty("--visible-animation-state", running ? "running" : "paused");
   animation.element.style.setProperty(
     "--visible-animation-will-change",
@@ -31,6 +65,8 @@ export function observeVisibleAnimation(element: HTMLElement | SVGElement | null
     reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     reducedMotion.addEventListener("change", updateAnimations);
     document.addEventListener("visibilitychange", updateAnimations);
+    window.addEventListener("focus", updateAnimations);
+    window.addEventListener("blur", updateAnimations);
     observer = new IntersectionObserver((entries, source) => {
       if (source !== observer) return;
       for (const entry of entries) {
@@ -58,6 +94,8 @@ export function observeVisibleAnimation(element: HTMLElement | SVGElement | null
       reducedMotion?.removeEventListener("change", updateAnimations);
       reducedMotion = null;
       document.removeEventListener("visibilitychange", updateAnimations);
+      window.removeEventListener("focus", updateAnimations);
+      window.removeEventListener("blur", updateAnimations);
     }
   };
 }

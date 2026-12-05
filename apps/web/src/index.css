@@ -2799,3 +2799,24 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+/* Pause continuous GPU animations while the window is blurred or hidden to avoid background wakeups. */
+:root[data-window-inactive="true"] {
+  --visible-animation-state: paused;
+  --visible-animation-will-change: auto;
+}
+
+:root[data-window-inactive="true"]
+  :is(
+    .animate-pulse,
+    .animate-spin,
+    .animate-status-pulse,
+    .animate-status-ping,
+    .visible-animate-spin,
+    .live-tool-shine,
+    .live-activity-focus,
+    .live-activity-focus-counter
+  ) {
+  animation-play-state: paused !important;
+  will-change: auto !important;
+}
