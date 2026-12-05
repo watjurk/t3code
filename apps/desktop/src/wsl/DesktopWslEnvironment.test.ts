@@ -74,7 +74,7 @@ const awaitHolder = (condition: string) =>
 // Use runtime-entry argv[0] for /proc detection; an open pipe keeps it alive only while this script runs.
 const holdRuntimeBusy = (entry: string) =>
   [
-    `exec 7> >(exec -a ${entry} cat >/dev/null 2>&1)`,
+    `exec 7> >(exec -a ${entry} bash -c 'read -r _')`,
     awaitHolder(`grep -qF -- ${entry} /proc/[0-9]*/cmdline 2>/dev/null`),
   ].join("\n");
 

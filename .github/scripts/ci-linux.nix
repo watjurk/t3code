@@ -15,11 +15,13 @@ in
 {
   native = pkgs.mkShell {
     nativeBuildInputs = [ pkgs.pkg-config ];
+    packages = [ pkgs.perl ];
     buildInputs = [ pkgs.libsecret.dev ];
   };
 
   browser = pkgs.mkShellNoCC {
     packages = [ pkgs.xvfb-run ];
+    FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
     # The npm Electron and Playwright binaries use the image's ELF interpreter.
     # Supply their shared libraries from Nix for launches in the container.
     CI_BROWSER_LIBRARY_PATH = pkgs.lib.makeLibraryPath (

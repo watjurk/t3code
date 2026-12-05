@@ -46,10 +46,10 @@ runs:
         PLAYWRIGHT_CLI: ${{ steps.browser.outputs.cli }}
       run: node "$PLAYWRIGHT_CLI" install --only-shell chromium
 
-    - name: Expose Chromium shared libraries
-      if: steps.browser.outputs.version != ''
+    - name: Configure Chromium fonts and shared libraries
       shell: bash
       run: |
         nix develop --impure --file .github/scripts/ci-linux.nix browser --command bash -e <<'BASH'
           echo "LD_LIBRARY_PATH=$CI_BROWSER_LIBRARY_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "FONTCONFIG_FILE=$FONTCONFIG_FILE" >> "$GITHUB_ENV"
         BASH

@@ -27,6 +27,7 @@ import {
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -2757,7 +2758,7 @@ it.effect("keeps a held commentary draft before the steer when turn end flushes 
           Stream.filter(predicate),
           Stream.take(1),
           Stream.runDrain,
-          Effect.forkScoped,
+          Effect.forkScoped({ startImmediately: true }),
         );
 
       yield* Queue.offer(events, assistantItem("draft", "Let me look at the", true));
@@ -2816,7 +2817,19 @@ it.effect("keeps a held commentary draft before the steer when turn end flushes 
               : [],
         );
       assert.deepEqual(items, ["message:first", "draft", "commentary", "message:steer", "answer"]);
-    }).pipe(Effect.provide(layer));
+    }).pipe(
+      Effect.provide(
+        layer.pipe(
+          // The test waits for a snapshot before sending the steer that would flush it.
+          Layer.provide(
+            ConfigProvider.layerAdd(
+              ConfigProvider.fromUnknown({ T3CODE_PROVIDER_COMMIT_COALESCE_MS: 0 }),
+              { asPrimary: true },
+            ),
+          ),
+        ),
+      ),
+    );
   }),
 );
 
