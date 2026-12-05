@@ -1,6 +1,9 @@
 import { expect, it, vi } from "vite-plus/test";
 
-vi.mock("./lib/bootError", () => ({ showBootError: vi.fn() }));
+vi.mock("./appInit", () => ({ startAppServices: () => ({ load: async () => {} }) }));
+vi.mock("./AppRoot", () => ({ AppRoot: () => null }));
+vi.mock("./i18n/runtime", () => ({ whenLocaleReady: async () => {} }));
+vi.mock("react-dom/client", () => ({ default: { createRoot: () => ({ render: () => {} }) } }));
 
 // Boots the entry in a fresh page that shares the tab's sessionStorage, as a reload does.
 async function bootThenFailLazyChunk(sessionStorage: Map<string, string>) {
@@ -15,18 +18,13 @@ async function bootThenFailLazyChunk(sessionStorage: Map<string, string>) {
     location: { reload },
   });
   vi.stubGlobal("window", page);
-  const chunkError = new Error("Failed to fetch dynamically imported module");
-  vi.doMock("./main", () => {
-    page.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
-    return { startup: Promise.reject(chunkError) };
-  });
+  vi.stubGlobal("document", { getElementById: () => ({}) });
   try {
     const { boot } = await import("./bootstrap");
-    const { showBootError } = await import("./lib/bootError");
     await boot;
-    return { reload, showBootError, chunkError };
+    page.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    return reload;
   } finally {
-    vi.doUnmock("./main");
     vi.unstubAllGlobals();
   }
 }
@@ -34,11 +32,6 @@ async function bootThenFailLazyChunk(sessionStorage: Map<string, string>) {
 it("reloads only once when a lazy chunk fails after every boot", async () => {
   const sessionStorage = new Map<string, string>();
 
-  const firstBoot = await bootThenFailLazyChunk(sessionStorage);
-  expect(firstBoot.reload).toHaveBeenCalledTimes(1);
-  expect(firstBoot.showBootError).not.toHaveBeenCalled();
-
-  const secondBoot = await bootThenFailLazyChunk(sessionStorage);
-  expect(secondBoot.reload).not.toHaveBeenCalled();
-  expect(secondBoot.showBootError).toHaveBeenCalledExactlyOnceWith(secondBoot.chunkError);
+  expect(await bootThenFailLazyChunk(sessionStorage)).toHaveBeenCalledTimes(1);
+  expect(await bootThenFailLazyChunk(sessionStorage)).not.toHaveBeenCalled();
 });

@@ -1,9 +1,10 @@
 name: Desktop macOS Preview
 
-# This workflow builds the JS bundle from same-repository PR code with a read-only
-# token and no secrets. desktop-macos-preview-publish.yml runs on workflow_run
-# from main, verifies the PR author is vouched, then packages, signs, notarizes,
-# and publishes the bundle without ever executing it.
+# Untrusted half of the macOS preview. This runs PR code (including fork PRs)
+# with a read-only token and no secrets, and only produces the JS bundle. The
+# trusted half, desktop-macos-preview-publish.yml, runs on workflow_run from
+# main, verifies the PR author is vouched, then packages, signs, notarizes, and
+# publishes the bundle without ever executing it.
 #
 # The label is a one-shot request for the commit it was applied to, not a
 # standing subscription: the trusted half removes it once this run completes,
@@ -17,9 +18,6 @@ on:
   pull_request:
     types: [labeled]
 
-env:
-  TOOLCHAIN_IMAGE_SHA: 022de602a384dc16564ebf4d7937ded61851da26
-
 permissions:
   contents: read
 
@@ -31,14 +29,8 @@ concurrency:
 jobs:
   build:
     name: Build preview JS bundle
-    if: github.event.label.name == 'preview:mac' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on:
-      [
-        self-hosted,
-        Linux,
-        X64,
-        "corioders-job-${{ github.run_id }}-${{ github.run_attempt }}-desktop-macos-preview",
-      ]
+    if: github.event.label.name == 'preview:mac'
+    runs-on: blacksmith-32vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
       # This repository is public, so Git needs no credentials. checkout's
@@ -56,13 +48,6 @@ jobs:
           git fetch --no-tags --depth=1 origin "$CHECKOUT_REF"
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git checkout --detach FETCH_HEAD
-
-      - name: Prepare Vite+ on Toolchain
-        run: |
-          gcc_runtime=$(readlink /lib/libstdc++.so.6)
-          echo "LD_LIBRARY_PATH=${gcc_runtime%/*}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-          gawk=$(nix build --no-link --print-out-paths "nixpkgs/a5cc6f2c37bf518436dc8d1c288ccd0c43c2f4c4#gawk^out")
-          echo "$gawk/bin" >> "$GITHUB_PATH"
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
@@ -96,20 +81,19 @@ jobs:
           script="$(node -p "require('./package.json').scripts['build:desktop:bundle'] ? 'build:desktop:bundle' : 'build:desktop'")"
           echo "script=$script" >> "$GITHUB_OUTPUT"
 
+      - if: steps.bundle_build.outputs.script == 'build:desktop'
+        uses: ./.github/actions/setup-apt-mirrors
+
+      - name: Install browser secret helper build libraries
+        if: steps.bundle_build.outputs.script == 'build:desktop'
+        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config
+
       # desktop-macos-preview-publish.yml packages this bundle as the preview
       # channel. The Linux browser secret helper is not part of a macOS app.
       - name: Build JS bundle
         env:
           T3CODE_TELEMETRY_CHANNEL: ${{ github.repository == 'pingdotgg/t3code' && 'preview' || 'dev' }}
-          BUNDLE_SCRIPT: ${{ steps.bundle_build.outputs.script }}
-        run: |
-          if [[ "$BUNDLE_SCRIPT" == build:desktop ]]; then
-            # Keep the fallback usable for PR heads without the CI Nix files.
-            nix-shell -I nixpkgs=https://github.com/NixOS/nixpkgs/archive/a5cc6f2c37bf518436dc8d1c288ccd0c43c2f4c4.tar.gz \
-              -p libsecret.dev pkg-config --run 'vp run build:desktop'
-          else
-            vp run build:desktop:bundle
-          fi
+        run: vp run ${{ steps.bundle_build.outputs.script }}
 
       # Same layout as release.yml's js-bundle so release-desktop.yml can
       # package it unchanged.
