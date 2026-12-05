@@ -651,3 +651,104 @@ it.effect.each(["failure", "stop"] as const)(
       );
     }),
 );
+
+it.effect("coalesces streaming snapshots arriving within the coalesce window", () =>
+  Effect.gen(function* () {
+    const commits: Array<Array<string>> = [];
+    let currentBatch: Array<string> = [];
+    const coordinator = yield* ProviderCommitBatch.make(
+      (work) =>
+        Effect.gen(function* () {
+          currentBatch = [];
+          yield* work;
+          commits.push(currentBatch);
+        }),
+      true,
+      undefined,
+      undefined,
+      60,
+    );
+    const input = yield* Queue.unbounded<{
+      readonly type: "message.updated";
+      readonly message: { readonly id: string; readonly threadId: string; readonly rev: number };
+    }>();
+    yield* coordinator
+      .consume(
+        Stream.fromQueue(input),
+        (event) =>
+          Effect.sync(() => {
+            currentBatch.push(`${event.message.id}:${event.message.rev}`);
+          }),
+        Effect.succeed(false),
+      )
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+
+    yield* Queue.offer(input, {
+      type: "message.updated",
+      message: { id: "m1", threadId: "t1", rev: 1 },
+    });
+    yield* TestClock.adjust(0);
+    yield* TestClock.adjust("20 millis");
+    yield* Queue.offer(input, {
+      type: "message.updated",
+      message: { id: "m1", threadId: "t1", rev: 2 },
+    });
+    yield* TestClock.adjust("20 millis");
+    yield* Queue.offer(input, {
+      type: "message.updated",
+      message: { id: "m1", threadId: "t1", rev: 3 },
+    });
+    yield* TestClock.adjust(0);
+    assert.deepEqual(commits, []);
+
+    yield* TestClock.adjust("25 millis");
+    assert.deepEqual(commits, [["m1:3"]]);
+
+    yield* Queue.shutdown(input);
+  }),
+);
+
+it.effect("flushes the coalesce window immediately when a barrier waits", () =>
+  Effect.gen(function* () {
+    const commits: Array<Array<string>> = [];
+    let currentBatch: Array<string> = [];
+    const coordinator = yield* ProviderCommitBatch.make(
+      (work) =>
+        Effect.gen(function* () {
+          currentBatch = [];
+          yield* work;
+          commits.push(currentBatch);
+        }),
+      true,
+      undefined,
+      undefined,
+      200,
+    );
+    const input = yield* Queue.unbounded<{
+      readonly type: "message.updated";
+      readonly message: { readonly id: string; readonly threadId: string; readonly rev: number };
+    }>();
+    yield* coordinator
+      .consume(
+        Stream.fromQueue(input),
+        (event) =>
+          Effect.sync(() => {
+            currentBatch.push(`${event.message.id}:${event.message.rev}`);
+          }),
+        Effect.succeed(false),
+      )
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+
+    yield* Queue.offer(input, {
+      type: "message.updated",
+      message: { id: "m1", threadId: "t1", rev: 1 },
+    });
+    yield* TestClock.adjust("5 millis");
+    assert.deepEqual(commits, []);
+
+    yield* coordinator.barrier(Effect.void, ["t1"]);
+    assert.deepEqual(commits, [["m1:1"]]);
+
+    yield* Queue.shutdown(input);
+  }),
+);

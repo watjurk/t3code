@@ -4,6 +4,7 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -24,6 +25,12 @@ const encodeQueue = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 export const enabled = Config.Boolean("T3CODE_PROVIDER_COMMIT_BATCHING").pipe(
   Config.withDefault(true),
+  Effect.orDie,
+);
+
+export const coalesceWindowMs = Config.Number("T3CODE_PROVIDER_COMMIT_COALESCE_MS").pipe(
+  Config.withDefault(60),
+  Effect.map((ms) => (Number.isFinite(ms) && ms > 0 ? Math.min(Math.trunc(ms), 500) : 0)),
   Effect.orDie,
 );
 
@@ -159,8 +166,11 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
   ) => Effect.Effect<void, CommitBatchError> = (work) => work,
   /** Whether a client has the thread open; its streams rank first. */
   isViewed: (threadId: string) => boolean = () => false,
+  /** Coalescing window (ms) for pure snapshot streams; bypassed on barriers, controls, EOF, or full batches. */
+  coalesceMs = 0,
 ) {
   const wake = yield* Queue.sliding<void>(1);
+  const flushNow = yield* Queue.sliding<void>(1);
   const backlog = yield* Semaphore.make(MAX_QUEUED);
   const streams = new Set<StreamState>();
   const pending = new Set<Job>();
@@ -171,6 +181,7 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
   const shutdown = Effect.gen(function* () {
     closed = true;
     yield* Queue.shutdown(wake);
+    yield* Queue.shutdown(flushNow);
     for (const job of pending) yield* job.cancel;
     yield* backlog.releaseAll;
   });
@@ -255,6 +266,7 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
         stream.unsettled++;
         stream.jobs.push(job);
         yield* Queue.offer(wake, undefined);
+        if (pending.size >= MAX_EVENTS) yield* Queue.offer(flushNow, undefined);
       }),
     );
     return Deferred.await(reply);
@@ -382,9 +394,29 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
         return committed.length;
       }),
     ).pipe(Effect.withSpan("orchestrationV2.ProviderCommitBatch.flush"));
+  const hasQueuedJobs = () => {
+    for (const stream of streams) {
+      if (stream.jobs.length > 0) return true;
+    }
+    return false;
+  };
+  const hasImmediateWork = () => {
+    if (waitingWrites.size > 0 || pending.size >= MAX_EVENTS) return true;
+    for (const stream of streams) {
+      if (stream.finishing && stream.jobs.length > 0) return true;
+    }
+    return false;
+  };
   if (enabled) {
     yield* Effect.forever(
       Effect.gen(function* () {
+        if (!hasQueuedJobs()) return yield* Queue.take(wake);
+        if (coalesceMs > 0) {
+          yield* Queue.clear(flushNow);
+          if (!hasImmediateWork()) {
+            yield* Queue.take(flushNow).pipe(Effect.timeoutOption(Duration.millis(coalesceMs)));
+          }
+        }
         const batch = nextBatch(yield* Clock.currentTimeMillis);
         if (batch === undefined) return yield* Queue.take(wake);
         yield* backlog.release(batch.dequeued);
@@ -412,6 +444,7 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
       waitingWrites.add(jobs);
       return restore(
         Effect.gen(function* () {
+          if (jobs.size > 0) yield* Queue.offer(flushNow, undefined);
           for (const job of jobs) yield* job.settled;
           if (closed) return yield* Effect.interrupt;
           return yield* effect;
@@ -480,7 +513,10 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
               false,
             );
           } else {
-            if (stream.unsettled > 0) stream.finishing = true;
+            if (stream.unsettled > 0) {
+              stream.finishing = true;
+              yield* Queue.offer(flushNow, undefined);
+            }
             if (signal._tag === "End") reply = Effect.succeed(true);
             else if (signal._tag === "Failure") reply = Effect.failCause(signal.cause);
             else {
