@@ -51,6 +51,8 @@ runs:
         # Upstream Node uses the image's ELF loader and needs the GCC runtime on its library path.
         gcc_runtime=$(readlink /lib/libstdc++.so.6)
         echo "LD_LIBRARY_PATH=${gcc_runtime%/*}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+        # The managed token broker requires an owner-only parent for its sockets.
+        echo "TMPDIR=$(mktemp -d "$RUNNER_TEMP/t3.XXXXXXXX")" >> "$GITHUB_ENV"
         # The Vite+ installer uses awk to parse npm registry metadata.
         if [[ "$VP_CACHE_HIT" != true ]]; then
           gawk=$(nix build --no-link --print-out-paths "nixpkgs/a5cc6f2c37bf518436dc8d1c288ccd0c43c2f4c4#gawk^out")
@@ -80,6 +82,20 @@ runs:
         node-version-file: package.json
         cache: false
         run-install: false
+
+    # Some tests intentionally launch Node with a clean environment. Give the
+    # downloaded binary its runtime libraries even without LD_LIBRARY_PATH.
+    - name: Make Toolchain Node work with a clean environment
+      if: runner.os == 'Linux' && env.TOOLCHAIN_IMAGE_SHA != ''
+      shell: bash
+      run: |
+        node_bin=$("$HOME/.vite-plus/bin/node" -p 'process.execPath')
+        if ! env -u LD_LIBRARY_PATH "$node_bin" --version >/dev/null 2>&1; then
+          gcc_runtime=$(readlink /lib/libstdc++.so.6)
+          nix shell 'nixpkgs/a5cc6f2c37bf518436dc8d1c288ccd0c43c2f4c4#patchelf' \
+            --command patchelf --add-rpath "${gcc_runtime%/*}" "$node_bin"
+          env -u LD_LIBRARY_PATH "$node_bin" --version >/dev/null
+        fi
 
     # vp downloads pnpm on first use, which would otherwise be after the save.
     - name: Fetch pnpm

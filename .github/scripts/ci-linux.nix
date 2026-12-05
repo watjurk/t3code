@@ -55,6 +55,14 @@ in
     );
   };
 
+  mobileLint = pkgs.mkShellNoCC {
+    packages = with pkgs; [
+      detekt
+      ktlint
+      swiftlint
+    ];
+  };
+
   rust = pkgs.mkShell {
     packages = with pkgs; [
       cargo

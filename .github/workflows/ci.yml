@@ -20,8 +20,8 @@ concurrency:
 
 jobs:
   # Skips jobs a pull request cannot affect: a web change does not run the
-  # server shards, a server change does not run the mobile tests, and the macOS
-  # lint (~6.7x a Linux minute) runs only for native mobile sources.
+  # server shards, a server change does not run the mobile tests, and the
+  # native mobile lint runs only for changes that affect it.
   # .github/scripts/ci-changes.cjs maps changed files to workspace packages and
   # their dependents. Pushes still run every Linux job. Detection fails
   # open: if the diff cannot be resolved, everything runs.
@@ -213,7 +213,7 @@ jobs:
           electron=$(node -p "require('./apps/desktop/node_modules/electron')")
           nix develop --impure --file .github/scripts/ci-linux.nix browser --command bash -es -- "$electron" <<'BASH'
             export LD_LIBRARY_PATH="$CI_BROWSER_LIBRARY_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            xvfb-run -a node scripts/smoke-desktop-app.ts --executable "$1" --app apps/desktop \
+            xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/smoke-desktop-app.ts --executable "$1" --app apps/desktop \
               --artifacts-dir "$RUNNER_TEMP/desktop-launch-check"
           BASH
 
@@ -360,7 +360,9 @@ jobs:
           playwright: apps/web/node_modules/playwright
 
       - name: Test
-        run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: >-
+          vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          --maxWorkers=4 --browser.connectTimeout=120000
 
   # apps/server sets `fileParallelism: false`, so its test files run strictly
   # one at a time. Sharding spreads them over separate runners instead of
@@ -440,6 +442,7 @@ jobs:
           T3CODE_TRANSFER_BUDGET_SCENARIOS_PATH: ${{ runner.temp }}/thread-transfer-scenarios.json
         # One process per file spends ~2s starting before its tests run; one file per vCPU overlaps that.
         run: >-
+          nix shell 'nixpkgs/a5cc6f2c37bf518436dc8d1c288ccd0c43c2f4c4#perl' --command
           vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency 4
           --uncached apps/server/integration/transferBudgetV2.integration.test.ts
           --verify-hits 1 apps/server
@@ -524,7 +527,13 @@ jobs:
     name: Mobile Native Static Analysis
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.mobile_native == 'true' }}
-    runs-on: macos-15
+    runs-on:
+      [
+        self-hosted,
+        Linux,
+        X64,
+        "corioders-job-${{ github.run_id }}-${{ github.run_attempt }}-mobile-native-static-analysis",
+      ]
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -536,19 +545,12 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        uses: ./.github/actions/setup-ci-deps
         with:
-          node-version-file: package.json
-          cache: true
-          run-install: |
-            args:
-              - --filter=@t3tools/scripts...
-
-      - name: Install mobile native static analysis tools
-        run: brew bundle install --file apps/mobile/Brewfile
+          install-args: --filter=@t3tools/scripts...
 
       - name: Lint mobile native sources
-        run: vp run lint:mobile
+        run: nix develop --impure --file .github/scripts/ci-linux.nix mobileLint --command vp run lint:mobile
 
   release_smoke:
     permissions:
@@ -619,7 +621,7 @@ jobs:
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # A job may skip only when `changes` said every gate it represents was
           # not needed. Gates are keyed by job name, except merged Build and the
-          # macOS lint.
+          # native mobile lint.
           echo "$RESULTS" | jq -e '.changes.outputs as $gates
             | {build: ["build", "typecheck", "desktop_launch"], mobile_native_static_analysis: ["mobile_native"]} as $renamed
             | all(to_entries[];

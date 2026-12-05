@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import type { OrchestrationV2DomainEvent, ProviderReplayTranscript } from "@t3tools/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -153,7 +154,17 @@ const runFixtureProvider = Effect.fn("runOrchestratorReplayFixture")(function* <
     ...(input.providerInstances === undefined
       ? {}
       : { providerInstances: input.providerInstances }),
-  }).pipe(provideDeterministicTestRuntime);
+  }).pipe(
+    provideDeterministicTestRuntime,
+    // Recorded sessions can wait for an interrupt while the scenario waits for the
+    // command to appear. Leave batching on but release snapshots without a clock tick.
+    Effect.provide(
+      ConfigProvider.layerAdd(
+        ConfigProvider.fromUnknown({ T3CODE_PROVIDER_COMMIT_COALESCE_MS: 0 }),
+        { asPrimary: true },
+      ),
+    ),
+  );
   input.driver.assertOutput(result, transcript);
   assertProviderNativeSubagentRootTurns(result);
   const expectedAbsentWorkspacePaths = input.driver.expectedAbsentWorkspacePaths;
