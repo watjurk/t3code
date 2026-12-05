@@ -1,0 +1,55 @@
+name: Setup CI Chromium
+description: Use the image Chromium when it matches Playwright, or restore the pinned browser.
+inputs:
+  playwright:
+    description: Path to the installed Playwright or Playwright Core package
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Resolve Chromium revision
+      id: browser
+      shell: bash
+      env:
+        PLAYWRIGHT_PACKAGE: ${{ inputs.playwright }}
+      run: |
+        package=$(node -p '
+          const { realpathSync } = require("node:fs");
+          const { createRequire } = require("node:module");
+          createRequire(realpathSync(process.env.PLAYWRIGHT_PACKAGE + "/package.json"))
+            .resolve("playwright-core/package.json")
+        ')
+        directory=$(dirname "$package")
+        revision=$(jq -er '.browsers[] | select(.name == "chromium-headless-shell") | .revision' "$directory/browsers.json")
+        echo 'PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1' >> "$GITHUB_ENV"
+
+        # The Nix store is read-only. Use Playwright's cache for other revisions.
+        shell="chromium_headless_shell-$revision/chrome-headless-shell-linux64/chrome-headless-shell"
+        if [[ ! -x "${PLAYWRIGHT_BROWSERS_PATH:-}/$shell" ]]; then
+          echo "version=$(jq -er .version "$package")" >> "$GITHUB_OUTPUT"
+          echo "cli=$directory/cli.js" >> "$GITHUB_OUTPUT"
+          echo "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" >> "$GITHUB_ENV"
+        fi
+
+    - name: Cache Chromium
+      if: steps.browser.outputs.version != ''
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.browser.outputs.version }}
+
+    - name: Install Chromium
+      if: steps.browser.outputs.version != '' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        PLAYWRIGHT_CLI: ${{ steps.browser.outputs.cli }}
+      run: node "$PLAYWRIGHT_CLI" install --only-shell chromium
+
+    - name: Expose Chromium shared libraries
+      if: steps.browser.outputs.version != ''
+      shell: bash
+      run: |
+        nix develop --impure --file .github/scripts/ci-linux.nix browser --command bash -e <<'BASH'
+          echo "LD_LIBRARY_PATH=$CI_BROWSER_LIBRARY_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+        BASH

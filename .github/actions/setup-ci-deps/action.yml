@@ -42,6 +42,21 @@ runs:
         path: ~/.vite-plus
         key: vite-plus-home-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.vp.outputs.version }}-node${{ steps.vp.outputs.node }}-${{ steps.vp.outputs.pnpm }}
 
+    - name: Prepare Vite+ on Toolchain
+      if: runner.os == 'Linux' && env.TOOLCHAIN_IMAGE_SHA != ''
+      shell: bash
+      env:
+        VP_CACHE_HIT: ${{ steps.vp_cache.outputs.cache-hit }}
+      run: |
+        # Upstream Node uses the image's ELF loader and needs the GCC runtime on its library path.
+        gcc_runtime=$(readlink /lib/libstdc++.so.6)
+        echo "LD_LIBRARY_PATH=${gcc_runtime%/*}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+        # The Vite+ installer uses awk to parse npm registry metadata.
+        if [[ "$VP_CACHE_HIT" != true ]]; then
+          gawk=$(nix build --no-link --print-out-paths "nixpkgs/a5cc6f2c37bf518436dc8d1c288ccd0c43c2f4c4#gawk^out")
+          echo "$gawk/bin" >> "$GITHUB_PATH"
+        fi
+
     # setup-vp always runs the installer, which fetches vp from npm even when
     # this exact version is installed. A cache hit already has everything, so
     # skip setup-vp and do its remaining work here. This keeps npm outages from
