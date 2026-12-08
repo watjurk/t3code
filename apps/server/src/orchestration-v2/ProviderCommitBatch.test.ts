@@ -3,6 +3,7 @@ import { MessageId, ProviderDriverKind, ProviderTurnId, ThreadId } from "@t3tool
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -750,7 +751,9 @@ it.effect("coalesces streaming snapshots arriving within the coalesce window", (
       true,
       undefined,
       undefined,
-      60,
+      yield* ProviderCommitBatch.coalesceWindowMs.pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({}))),
+      ),
     );
     const input = yield* Queue.unbounded<{
       readonly type: "message.updated";
@@ -785,7 +788,10 @@ it.effect("coalesces streaming snapshots arriving within the coalesce window", (
     yield* TestClock.adjust(0);
     assert.deepEqual(commits, []);
 
-    yield* TestClock.adjust("25 millis");
+    yield* TestClock.adjust("79 millis");
+    assert.deepEqual(commits, []);
+
+    yield* TestClock.adjust("1 millis");
     assert.deepEqual(commits, [["m1:3"]]);
 
     yield* Queue.shutdown(input);

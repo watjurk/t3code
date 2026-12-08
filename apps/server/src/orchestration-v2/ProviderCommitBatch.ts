@@ -27,7 +27,7 @@ export const enabled = Config.Boolean("T3CODE_PROVIDER_COMMIT_BATCHING").pipe(
 );
 
 export const coalesceWindowMs = Config.Number("T3CODE_PROVIDER_COMMIT_COALESCE_MS").pipe(
-  Config.withDefault(60),
+  Config.withDefault(120),
   Effect.map((ms) => (Number.isFinite(ms) && ms > 0 ? Math.min(Math.trunc(ms), 500) : 0)),
   Effect.orDie,
 );
