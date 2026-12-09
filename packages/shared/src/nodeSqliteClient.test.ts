@@ -2,12 +2,15 @@ import * as NodeSqlite from "node:sqlite";
 import type * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -24,6 +27,7 @@ const workerExits = vi.hoisted(() => new WeakMap<NodeWorkerThreads.Worker, Promi
 const silentWorkers = vi.hoisted(() => ({ on: false, readyOnTerminate: false }));
 const failingWorkers = vi.hoisted(() => ({ message: undefined as string | undefined }));
 const checkpointWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
+const checkpointIdleMs = vi.hoisted(() => new WeakMap<NodeWorkerThreads.Worker, number>());
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
@@ -38,7 +42,10 @@ vi.mock("node:worker_threads", async (importOriginal) => {
       );
       startedWorkers.push(this);
       workerExits.set(this, new Promise((resolve) => this.once("exit", () => resolve())));
-      if (args[1]?.workerData?.frames !== undefined) checkpointWorkers.push(this);
+      if (args[1]?.workerData?.frames !== undefined) {
+        checkpointWorkers.push(this);
+        checkpointIdleMs.set(this, args[1].workerData.idleMs);
+      }
     }
     override terminate() {
       // A "ready" already queued when termination starts reaches the parent before "exit".
@@ -670,6 +677,32 @@ it.effect.each([
         masked ? [[1], [2]] : [[2]],
       );
     }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect.each([
+  { env: {}, idleMs: 500 },
+  { env: { T3CODE_SQLITE_WAL_CHECKPOINT_DEBOUNCE_MS: "50" }, idleMs: 50 },
+])("starts the WAL checkpointer with a $idleMs ms idle delay", ({ env, idleMs }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-checkpoint-delay-" });
+    const filename = path.join(directory, "state.sqlite");
+    const workerIndex = checkpointWorkers.length;
+    const checkpointer = yield* Effect.gen(function* () {
+      yield* SqlClient.SqlClient;
+      const worker = checkpointWorkers[workerIndex]!;
+      assert.equal(checkpointIdleMs.get(worker), idleMs);
+      return worker;
+    }).pipe(
+      Effect.provide(
+        SqliteClient.layer({ filename, writerWorker: true }).pipe(
+          Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
+        ),
+      ),
+    );
+    assert.equal(checkpointer.threadId, -1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("keeps writes moving while an outside reader pins the WAL, then trims the WAL", () =>
